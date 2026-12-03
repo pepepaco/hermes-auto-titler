@@ -36,7 +36,10 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_state import SessionDB
+# 宿主持久化层之上的标题存储：persistence 优先，老宿主退回 legacy SessionDB 方法。
+# 别名沿用 SessionDB 是因为调用点（TITLE_SOURCE_*、MAX_TITLE_LENGTH、类型标注）与
+# 旧接口逐字一致，标题读写全部在 store.TitleStore 内部完成。
+from .store import TitleStore as SessionDB
 
 try:
     # 宿主提供 profile home 解析；极老宿主没有时退回 HERMES_HOME 环境变量
@@ -206,7 +209,9 @@ def get_db() -> SessionDB:
     with _db_lock:
         db = _dbs.get(key)
         if db is None:
-            db = SessionDB()
+            # home 显式传入：store 用它与 persistence 对齐 profile，也让测试对
+            # get_hermes_home 的 monkeypatch 继续生效（不会碰到真实 profile）。
+            db = SessionDB(home=key)
             _dbs[key] = db
     return db
 
@@ -1844,13 +1849,22 @@ class AutoTitler:
             if src == SessionDB.TITLE_SOURCE_USER:
                 return False
 
-            # llm → llm：执行真正的单事务原子 CAS，杜绝 TOCTOU 竞态。
-            # 直接在 SQLite 事务中基于进入 _write 前读取到的 expected 快照比较并写入：
-            # UPDATE sessions SET title = ?, title_source = ?
-            # WHERE id = ? AND title IS ? AND title_source = 'llm'
-            # 若用户在 LLM 推理期间手动改名（或外部写入改变了 title/source），更新匹配 0 行直接失败（返回 False），
-            # 绝对不覆盖用户手改标题，也杜绝了分步 write -> readback -> restore 之间的非原子漏洞。
+            # expected 供 store CAS 与后备 SQL CAS 共用
             expected = expected_title if expected_title is not None else db.get_session_title(session_id)
+
+            # llm → llm：先交给 store 的 CAS（persistence 单事务优先级校验 + expected 比对）。
+            # 只对自家 store 判定，不对宿主句柄做 getattr 探测——那会让写入路径看起来
+            # 依赖一个宿主根本没有的属性。
+            if isinstance(db, SessionDB):
+                try:
+                    return bool(db.cas_llm_title(session_id, t, expected))
+                except Exception as e:
+                    if _is_title_conflict(e, t):
+                        raise
+                    log.warning("auto-titler %s: cas_llm_title failed: %s", session_id[:12], e)
+                    return False
+
+            # 后备：老宿主没有 store 的 CAS，走原始 SQL CAS
             def _atomic_llm_cas(conn):
                 return conn.execute(
                     "UPDATE sessions SET title = ?, title_source = ? "

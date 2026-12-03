@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 — 2026-11-27
+
+- **Hosts with the extracted persistence layer**: Titles moved to `persistence.sessions` and the `TITLE_SOURCE_*` constants left `hermes_state.SessionDB`, which is now a deprecated stand-in — every evaluation died with `type object '_SessionDB' has no attribute 'TITLE_SOURCE_USER'` and no session was ever retitled. `TitleStore` now resolves the title surface against the persistence layer when the host has one (`get_title`, `get_title_source`, `set_auto_title(source=TitleSource(...))`, `set_title`), and keeps the legacy `SessionDB` API when it does not, so one wheel spans both generations.
+- **Provenance reads are plain strings**: `TitleSource` is an `Enum`, not a `str` subclass, so returning it directly made `source == "user"` always false and silently disabled user-title protection. The store normalizes to the persisted string (`"derived"`/`"llm"`/`"user"`) at the boundary.
+- **`llm → llm` renames still commit**: `set_auto_title` only accepts a strictly higher authority, so an equal-authority rename is refused by design. The rename keeps running as one conditional `UPDATE` inside the host's single-writer transaction, now reached through the persistence holder, with the compare guarding both a manual `/title` and a competing automatic writer. The `expected` title is compared before the write, so a moved row is never overwritten.
+- **`cas_llm_title` is store-internal**: the write path no longer probes the host handle for it (`isinstance(db, SessionDB)` instead of `getattr`), keeping the host write contract limited to the attributes the host actually documents.
+
 ## Unreleased
 
 ## 0.3.1 — 2026-10-30

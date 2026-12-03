@@ -1511,7 +1511,7 @@ def test_get_db_singleton_under_concurrent_first_access(monkeypatch):
     class FakeSessionDB:
         instances = 0
 
-        def __init__(self):
+        def __init__(self, home=None):
             # 主动释放 GIL，确保没有 _db_lock 时多个首次访问会重叠构造；
             # 避免测试仅因构造太快被线程调度偶然串行而假通过。
             time.sleep(0.02)
@@ -1541,7 +1541,7 @@ def test_get_db_isolates_profiles_by_hermes_home(monkeypatch, tmp_path):
     class FakeSessionDB:
         homes = []
 
-        def __init__(self):
+        def __init__(self, home=None):
             import os
             self.home = os.environ.get("HERMES_HOME", "default")
             FakeSessionDB.homes.append(self.home)
